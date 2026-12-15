@@ -1,0 +1,16 @@
+# Ruff settings for the FastAPI backend.
+target-version = "py311"
+
+[lint.flake8-bugbear]
+# FastAPI declares dependencies and parameters as argument defaults by design.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Security",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.Header",
+    "fastapi.Cookie",
+    "fastapi.File",
+    "fastapi.Form",
+]

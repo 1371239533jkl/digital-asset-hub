@@ -17,9 +17,10 @@ const router = createRouter({
         {
           path: '',
           redirect: () => {
-            const { state, isAdmin } = useSession()
-            if (!state.user || !isAdmin.value) return '/login'
-            return '/portal'
+            const { state, isAdmin, isStaff } = useSession()
+            if (!state.user) return '/login'
+            if (isAdmin.value) return '/portal'
+            return isStaff.value ? '/staff' : '/login'
           },
         },
         {
@@ -39,6 +40,12 @@ const router = createRouter({
           name: 'admin-asset-detail',
           component: () => import('../views/admin/AdminAssetDetailView.vue'),
           meta: { title: '素材详情', role: 'ADMIN', wide: true },
+        },
+        {
+          path: 'portal/duplicates',
+          name: 'admin-duplicates',
+          component: () => import('../views/admin/DuplicateReviewView.vue'),
+          meta: { title: '重复素材审核', role: 'ADMIN', wide: true },
         },
         {
           path: 'portal/upload',
@@ -84,6 +91,35 @@ const router = createRouter({
       ],
     },
     {
+      // 员工/审核账号登录后的素材中心（独立布局，不带管理端侧栏）
+      path: '/staff',
+      redirect: '/staff/tasks',
+    },
+    {
+      path: '/staff/tasks',
+      name: 'staff-tasks',
+      component: () => import('../views/employee/StaffHomeView.vue'),
+      meta: { title: '任务', role: 'STAFF' },
+    },
+    {
+      path: '/staff/assets',
+      name: 'staff-assets',
+      component: () => import('../views/employee/StaffHomeView.vue'),
+      meta: { title: '素材', role: 'STAFF' },
+    },
+    {
+      path: '/staff/downloads',
+      name: 'staff-downloads',
+      component: () => import('../views/employee/StaffHomeView.vue'),
+      meta: { title: '下载', role: 'STAFF' },
+    },
+    {
+      path: '/staff/assistant',
+      name: 'staff-assistant',
+      component: () => import('../views/employee/StaffAssistantView.vue'),
+      meta: { title: 'AI 助手', role: 'STAFF' },
+    },
+    {
       // 员工视角（管理端只读预览）：独立布局，不带管理端侧栏
       path: '/assets/:id',
       name: 'employee-asset-detail',
@@ -101,17 +137,23 @@ const router = createRouter({
 })
 
 router.beforeEach((to) => {
-  const { state, isAdmin, isSuperAdmin } = useSession()
+  const { state, isAdmin, isStaff, isSuperAdmin } = useSession()
 
   if (to.meta.public) {
-    if (state.user && isAdmin.value) return '/portal'
+    // 已登录用户不用再看登录页；404 等页面仍按 public 正常展示
+    if (to.name === 'login' && state.user) {
+      return isAdmin.value ? '/portal' : '/staff'
+    }
     return true
   }
 
-  // 本项目只提供总部管理端，非管理员一律回登录页
-  if (!state.user || !isAdmin.value) {
+  if (!state.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
+
+  // 管理端只给 ADMIN，员工/审核账号只能进 /staff
+  if (to.meta.role === 'ADMIN' && !isAdmin.value) return '/staff'
+  if (to.meta.role === 'STAFF' && !isStaff.value) return '/portal'
 
   // 管理子账号只有唯一超级管理员能查看
   if (to.meta.superAdmin && !isSuperAdmin.value) {

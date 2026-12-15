@@ -7,8 +7,15 @@ import type {
   AdminAccountStatusInput,
   AdminAsset,
   AdminAssetFilters,
+  AssistantCopyResult,
+  AssistantSearchResult,
+  DuplicateGroup,
+  IntelligenceItem,
   AdminAssetPage,
   AdminLoginInput,
+  Asset,
+  AssetFilters,
+  AssetPage,
   AssetResult,
   BatchDeleteInput,
   BatchDeleteResult,
@@ -19,8 +26,10 @@ import type {
   ChangePasswordInput,
   ClaimFilters,
   ClaimPage,
+  ClaimResult,
   CreateAssetInput,
   Dashboard,
+  DownloadHistoryPage,
   DownloadInput,
   DownloadResult,
   DownloadLogFilters,
@@ -30,6 +39,8 @@ import type {
   EmployeeAccountPage,
   EmployeeAccountStatus,
   EmployeeAccountStatusInput,
+  EmployeeLoginInput,
+  EmployeeLoginResult,
   Login,
   OperationLogFilters,
   OperationPage,
@@ -37,6 +48,7 @@ import type {
   Session,
   Task,
   TaskDetail,
+  TaskFilters,
   TaskInput,
   TaskPage,
   TaskResult,
@@ -48,6 +60,10 @@ import type {
 export const authApi = {
   adminLogin: (input: AdminLoginInput) =>
     request<Login>('/auth/admin-login', { method: 'POST', body: input }),
+
+  /** 员工手机号登录；审核账号（如 zssj）同样从这个入口登录 */
+  employeeLogin: (input: EmployeeLoginInput) =>
+    request<EmployeeLoginResult>('/auth/employee-login', { method: 'POST', body: input }),
 
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
 
@@ -133,12 +149,34 @@ export const categoryApi = {
   },
 }
 
-/* ---------------- 素材下载 ---------------- */
+/* ---------------- 已上架素材（员工可见） ---------------- */
 /**
- * 后端只有 `POST /api/assets/{id}/download`（只校验登录态、不区分角色），
- * 管理端任务素材内的素材下载也走这里，并会计入下载记录。
+ * 下载仍走同一个 `POST /api/assets/{id}/download`；管理端任务素材内的素材下载也用它。
+ * 员工下载活动包/包内素材时，后端会校验任务是否已领取。
  */
 export const assetApi = {
+  list: (filters: AssetFilters = {}) =>
+    request<AssetPage>('/assets', {
+      query: {
+        page: filters.page ?? 1,
+        pageSize: filters.pageSize ?? 20,
+        keyword: filters.keyword?.trim() || undefined,
+        categoryCode: filters.categoryCode,
+        assetType: filters.assetType,
+      },
+    }),
+
+  detail: (id: string) => request<Asset>(`/assets/${id}`),
+
+  preview: (id: string) =>
+    request<PreviewResult>(`/assets/${id}/preview`, { method: 'POST', body: {} }),
+
+  previews: (assetIds: string[]) =>
+    request<BatchPreviewResult>('/assets/previews', {
+      method: 'POST',
+      body: { assetIds: assetIds.slice(0, 100) } satisfies BatchPreviewInput,
+    }),
+
   download: (id: string, input: DownloadInput) =>
     request<DownloadResult>(`/assets/${id}/download`, { method: 'POST', body: input }),
 }
@@ -264,6 +302,36 @@ export const adminTaskApi = {
     }),
 }
 
+/* ---------------- 员工本人的下载记录（本地后端扩展） ---------------- */
+export const downloadApi = {
+  list: (filters: { page?: number; pageSize?: number; keyword?: string } = {}) =>
+    request<DownloadHistoryPage>('/downloads', {
+      query: {
+        page: filters.page ?? 1,
+        pageSize: filters.pageSize ?? 20,
+        keyword: filters.keyword?.trim() || undefined,
+      },
+    }),
+}
+
+/* ---------------- 员工任务 ---------------- */
+export const taskApi = {
+  list: (filters: TaskFilters = {}) =>
+    request<TaskPage>('/tasks', {
+      query: {
+        page: filters.page ?? 1,
+        pageSize: filters.pageSize ?? 20,
+        keyword: filters.keyword?.trim() || undefined,
+        claimStatus: filters.claimStatus || undefined,
+      },
+    }),
+
+  detail: (id: string) => request<TaskDetail>(`/tasks/${id}`),
+
+  claim: (id: string) =>
+    request<ClaimResult>(`/tasks/${id}/claim`, { method: 'POST', body: {} }),
+}
+
 /* ---------------- 数据大屏 ---------------- */
 export const dashboardApi = {
   get: () => request<Dashboard>('/admin/dashboard'),
@@ -313,3 +381,18 @@ export type {
   TaskDetail,
   User,
 } from './types'
+
+
+/* ---------------- 智能检索与内容治理 ---------------- */
+export const intelligenceApi = {
+  duplicateGroups: (threshold = 8) =>
+    request<{ items: DuplicateGroup[]; threshold: number; algorithm: string; total: number }>(
+      '/admin/intelligence/duplicates', { query: { threshold } },
+    ),
+  asset: (id: string, force = false) =>
+    request<IntelligenceItem>(`/admin/intelligence/assets/${id}`, { query: { force } }),
+  search: (query: string) =>
+    request<AssistantSearchResult>('/assistant/search', { method: 'POST', body: { query } }),
+  copy: (assetId: string, query: string) =>
+    request<AssistantCopyResult>('/assistant/copy', { method: 'POST', body: { assetId, query } }),
+}

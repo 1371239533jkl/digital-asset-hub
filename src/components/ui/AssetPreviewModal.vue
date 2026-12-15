@@ -14,14 +14,17 @@ const props = withDefaults(
     title?: string
     /** 详情页已申请的票据，传入后不再重复请求 */
     preview?: PreviewResult | null
+    /** 管理端预览可看草稿/下架素材，员工端只能预览已上架素材 */
+    mode?: 'admin' | 'employee'
   }>(),
-  { title: '', preview: null },
+  { title: '', preview: null, mode: 'admin' },
 )
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const { preview: fetched, loading: fetching, errorMessage, load, reset } = useAssetPreview(
   () => props.assetId,
+  props.mode,
 )
 
 const preview = computed(() => props.preview ?? fetched.value)

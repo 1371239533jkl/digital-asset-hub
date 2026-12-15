@@ -46,6 +46,7 @@ const state = reactive<SessionState>({
 })
 
 const isAdmin = computed(() => state.user?.role === 'ADMIN')
+const isStaff = computed(() => state.user?.role === 'EMPLOYEE' || state.user?.role === 'REVIEW')
 const isAuthenticated = computed(() => state.user !== null)
 /** 只有唯一超级管理员可以管理子账号 */
 const isSuperAdmin = computed(() => state.user?.isSuperAdmin === true)
@@ -95,6 +96,28 @@ async function loginAdmin(username: string, password: string): Promise<User> {
   }
 
   const res = await authApi.adminLogin({ username, password })
+  if (res.token) setAuthToken(res.token)
+  state.user = res.user
+  state.ready = true
+  return res.user
+}
+
+/**
+ * 员工 / 审核账号登录。
+ * 预览模式没有员工端 mock 数据，直接提示改用真实后端，避免进入一个空壳页面。
+ */
+async function loginEmployee(identifier: string, password: string): Promise<User> {
+  if (PREVIEW) {
+    throw new Error('预览模式不支持员工登录，请设置 VITE_PREVIEW=false 后连接后端使用')
+  }
+
+  const res = await authApi.employeeLogin({ phone: identifier.trim(), password })
+  if (res.mode === 'MOCK') {
+    throw new Error('未找到该手机号对应的员工账号，请联系管理员建档')
+  }
+  if (res.user.role === 'ADMIN') {
+    throw new Error('该账号是管理员，请使用管理员登录')
+  }
   if (res.token) setAuthToken(res.token)
   state.user = res.user
   state.ready = true
@@ -159,12 +182,14 @@ export function useSession() {
   return {
     state,
     isAdmin,
+    isStaff,
     isAuthenticated,
     isSuperAdmin,
     mustChangePassword,
     isPreview: PREVIEW,
     loadSession,
     loginAdmin,
+    loginEmployee,
     logout,
     changePassword,
     markPasswordRequired,

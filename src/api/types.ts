@@ -51,6 +51,15 @@ export interface AdminLoginInput {
   password: string
 }
 
+/** 员工手机号登录；审核账号（如 zssj）也走这个入口 */
+export interface EmployeeLoginInput {
+  phone: string
+  password: string
+}
+
+/** 本地未匹配到 ERP 员工时后端返回 MOCK，不会签发凭证 */
+export type EmployeeLoginResult = Login | { mode: 'MOCK' }
+
 /** 修改密码：首次强制改密与主动改密共用，不接受用户 ID */
 export interface ChangePasswordInput {
   /** 当前密码；首次改密时为工号重复两次 */
@@ -256,6 +265,9 @@ export interface Page<T> {
 
 export type AdminAssetPage = Page<AdminAsset>
 
+/** 员工可见的已上架素材分页 */
+export type AssetPage = Page<Asset>
+
 export interface AssetResult {
   assetId: string
   status: string
@@ -383,6 +395,23 @@ export interface DownloadLog {
 
 export type DownloadLogPage = Page<DownloadLog>
 
+/** 员工本人下载记录（本地后端扩展接口 GET /api/downloads） */
+export interface DownloadHistoryItem {
+  id: string
+  assetId: string
+  assetName: string
+  filename: string
+  /** 素材可能已被删除，历史记录仍需展示 */
+  assetType: AssetType | null
+  mimeType: string | null
+  fileSize: number | null
+  taskId: string
+  storageProvider: string
+  downloadedAt: string
+}
+
+export type DownloadHistoryPage = Page<DownloadHistoryItem>
+
 export interface Operation {
   id: string
   action: OperationAction
@@ -444,10 +473,13 @@ export interface AdminAssetFilters extends AssetFilters {
   storageProvider?: string
 }
 
+export type ClaimStatus = 'UNCLAIMED' | 'CLAIMED' | 'EXPIRED'
+
 export interface TaskFilters {
   page?: number
   pageSize?: number
   keyword?: string
+  claimStatus?: ClaimStatus | ''
 }
 
 export interface ClaimFilters {
@@ -477,4 +509,34 @@ export interface OperationLogFilters {
   result?: string
   from?: string
   to?: string
+}
+
+
+export interface AssistantSearchResult {
+  items: Asset[]
+  total: number
+  mode: 'RULES'
+  keywords?: string[]
+  message: string
+}
+
+export interface AssistantCopyResult {
+  text: string
+  mode: 'TEMPLATE'
+  notice: string
+}
+
+export interface IntelligenceItem {
+  perceptualHash: string | null
+  extractedText: string
+  complianceScore: number
+  complianceHits: Array<{ term: string; severity: number }>
+  indexedAt: string | null
+  ocrAvailable: boolean
+}
+
+export interface DuplicateGroup {
+  asset: AdminAsset
+  matches: Array<{ asset: AdminAsset; distance: number }>
+  reviewStatus: string
 }

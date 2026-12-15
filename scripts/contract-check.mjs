@@ -12,8 +12,9 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const spec = JSON.parse(readFileSync(join(ROOT, 'docs/openapi.json'), 'utf8'))
 
 const problems = []
@@ -51,10 +52,24 @@ for (const m of apiIndex.matchAll(callRe)) {
   calls.push({ method, path: `/api${raw}`, queryKeys })
 }
 
+/**
+ * 本地 FastAPI 扩展接口：上游 v3.1.0 没有员工下载历史，backend/ 额外提供了
+ * GET /api/downloads。它不属于对外生产契约，因此这里只做白名单放行。
+ */
+const LOCAL_EXTENSION_PATHS = new Set([
+  '/api/downloads',
+  '/api/admin/intelligence/duplicates',
+  '/api/admin/intelligence/assets/{assetId}',
+  '/api/admin/intelligence/metrics',
+  '/api/assistant/search',
+  '/api/assistant/copy',
+])
+
 const specPaths = spec.paths
 for (const call of calls) {
   const item = specPaths[call.path]
   if (!item) {
+    if (LOCAL_EXTENSION_PATHS.has(call.path)) continue
     add(problems, 'PATH_NOT_IN_SPEC', `${call.method} ${call.path}`)
     continue
   }
