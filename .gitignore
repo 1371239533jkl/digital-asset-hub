@@ -24,6 +24,8 @@ lerna-debug.log*
 # ---------- AI 工具与自动化缓存（非项目代码） ----------
 # .codebuddy 是编辑器/插件生成的 AI 规则与工程缓存（约 2MB、200+ 个 md）
 .codebuddy
+# .workbuddy 是 AI 工具的本地笔记（含个人信息），不入库
+.workbuddy/
 # Playwright CLI 的录制产物（截图、页面快照、控制台日志）
 .playwright-cli
 .playwright
