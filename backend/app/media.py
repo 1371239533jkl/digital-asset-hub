@@ -33,6 +33,17 @@ VIDEO_MIME = {
     ".mov": "video/quicktime",
     ".webm": "video/webm",
 }
+DOC_MIME = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".csv": "text/csv",
+    ".html": "text/html",
+    ".htm": "text/html",
+}
 ARCHIVE_MIME = {
     "application/zip": "application/zip",
     "application/x-zip-compressed": "application/zip",

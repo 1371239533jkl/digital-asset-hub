@@ -28,7 +28,7 @@ from .storage import get_storage, object_key
 from .timeutil import fmt, now_str
 
 STATUSES = ("DRAFT", "PUBLISHED", "OFFLINE")
-ASSET_TYPES = ("IMAGE", "VIDEO", "ARCHIVE")
+ASSET_TYPES = ("IMAGE", "VIDEO", "ARCHIVE", "DOCUMENT")
 RISK_LEVELS = ("NONE", "LOW", "MEDIUM", "HIGH")
 MAX_TAGS = 20
 MAX_TAG_LENGTH = 20
@@ -144,7 +144,7 @@ def _check_category(conn: DbConnection, code: str) -> None:
         raise bad_request("该分类已停用，请选择其他分类", "CATEGORY_DISABLED")
 
 
-def _replace_tags(conn: DbConnection, asset_id: str, tags: list[str]) -> None:
+def replace_tags(conn: DbConnection, asset_id: str, tags: list[str]) -> None:
     conn.execute("DELETE FROM asset_tags WHERE asset_id = ?", (asset_id,))
     conn.executemany("INSERT OR IGNORE INTO asset_tags (asset_id, tag) VALUES (?, ?)", [(asset_id, t) for t in tags])
 
@@ -232,7 +232,7 @@ def commit_upload(
             int(precheck.get("riskScore") or 0), precheck.get("riskLevel") or "NONE", user["user_id"], stamp, stamp,
         ),
     )
-    _replace_tags(conn, asset_id, clean_tags)
+    replace_tags(conn, asset_id, clean_tags)
     conn.execute(
         "UPDATE upload_sessions SET status = 'COMMITTED', asset_id = ?, updated_at = ? WHERE upload_id = ?",
         (asset_id, stamp, upload_id),
@@ -255,7 +255,7 @@ def commit_upload(
     with storage.local_copy(session["temp_key"]) as staged:
         storage.put_file(key, staged, content_type=session["mime_type"], move=False)
     storage.delete(session["temp_key"])
-    # TODO(M4/M5/M6)：在这里登记后台任务，做相似指纹、内容索引和合规检测。
+    # 相似指纹、内容索引和合规检测由路由在请求事务提交之后登记为后台任务（jobs.run_asset_jobs）。
     return _payload_for(conn, asset_id)
 
 
@@ -359,6 +359,14 @@ def asset_detail(conn: DbConnection, asset_id: str) -> dict[str, Any]:
     ]
     payload["precheck"] = json.loads(upload["precheck_json"]) if upload and upload.get("precheck_json") else None
     payload["uploadId"] = upload["upload_id"] if upload else None
+    groups = conn.all(
+        """
+        SELECT g.id, g.kind, g.status FROM duplicate_members m JOIN duplicate_groups g ON g.id = m.group_id
+        WHERE m.asset_id = ? ORDER BY g.id DESC
+        """,
+        (row["asset_id"],),
+    )
+    payload["duplicateGroups"] = [{"groupId": int(g["id"]), "kind": g["kind"], "status": g["status"]} for g in groups]
     return payload
 
 
@@ -398,17 +406,17 @@ def update_asset(
     before = {column: row[column] for column in changes}
     after = dict(changes)
     if tags_changed:
-        _replace_tags(conn, asset_id, new_tags)
+        replace_tags(conn, asset_id, new_tags)
         before["tags"], after["tags"] = before_tags, new_tags
     write_audit(
         conn, action="ASSET_UPDATE", operator=user, target_type="ASSET", target_id=asset_id,
         target_name=changes.get("name", row["name"]), detail={"before": before, "after": after},
     )
-    # TODO(M5/M6)：名称、描述、标签变了，需要重建索引并重新做合规检测。
+    # 名称、描述、标签变了：索引与合规检测由路由在事务提交后重新登记后台任务。
     return _payload_for(conn, asset_id)
 
 
-def _transition(conn: DbConnection, user: dict, row: dict, target: str, action: str) -> None:
+def transition(conn: DbConnection, user: dict, row: dict, target: str, action: str) -> None:
     stamp = now_str()
     if target == "PUBLISHED":
         conn.execute(
@@ -429,7 +437,7 @@ def publish(conn: DbConnection, user: dict, asset_id: str) -> dict[str, Any]:
         return _payload_for(conn, asset_id)
     if row["risk_level"] == "HIGH":
         raise conflict("该素材合规风险为高，复核后才能上架", "RISK_REVIEW_REQUIRED")
-    _transition(conn, user, row, "PUBLISHED", "ASSET_PUBLISH")
+    transition(conn, user, row, "PUBLISHED", "ASSET_PUBLISH")
     return _payload_for(conn, asset_id)
 
 
@@ -439,7 +447,7 @@ def offline(conn: DbConnection, user: dict, asset_id: str) -> dict[str, Any]:
         return _payload_for(conn, asset_id)
     if row["status"] != "PUBLISHED":
         raise conflict("只有已上架的素材才能下架", "INVALID_STATUS")
-    _transition(conn, user, row, "OFFLINE", "ASSET_OFFLINE")
+    transition(conn, user, row, "OFFLINE", "ASSET_OFFLINE")
     return _payload_for(conn, asset_id)
 
 

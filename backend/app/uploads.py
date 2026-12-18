@@ -20,10 +20,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import config, similarity
 from .db import DbConnection, write_audit
 from .errors import ApiError, bad_request, conflict, not_found, too_large
-from .media import IMAGE_MIME, VIDEO_MIME, archive_mime_from_name
+from .media import DOC_MIME, IMAGE_MIME, VIDEO_MIME, archive_mime_from_name
 from .storage import get_storage
 from .timeutil import fmt, now, now_str
 
@@ -55,18 +55,22 @@ def detect_type(filename: str) -> tuple[str, str]:
         return "IMAGE", IMAGE_MIME[suffix]
     if suffix in VIDEO_MIME:
         return "VIDEO", VIDEO_MIME[suffix]
+    if suffix in DOC_MIME:
+        return "DOCUMENT", DOC_MIME[suffix]
     if suffix in ARCHIVE_SUFFIXES:
         return "ARCHIVE", archive_mime_from_name(filename)
-    allowed = "、".join(sorted({*IMAGE_MIME, *VIDEO_MIME, ".zip", ".rar", ".7z", ".tar", ".gz"}))
+    allowed = "、".join(sorted({*IMAGE_MIME, *VIDEO_MIME, *DOC_MIME, ".zip", ".rar", ".7z", ".tar", ".gz"}))
     raise bad_request(f"不支持的文件类型，仅支持：{allowed}", "UNSUPPORTED_FILE_TYPE")
 
 
 def signature_ok(path: Path, mime: str) -> bool:
-    """Magic-number check so a renamed file cannot pass as an image or video."""
+    """Magic-number check so a renamed file cannot pass as an image, video or document."""
     with path.open("rb") as handle:
         head = handle.read(64)
         handle.seek(257)
         tar_magic = handle.read(8)
+    if mime.startswith("text/"):  # 纯文本族没有可靠的魔数，交由扩展名与提取环节把关
+        return True
     checks = {
         "image/jpeg": head.startswith(b"\xff\xd8\xff"),
         "image/png": head.startswith(b"\x89PNG\r\n\x1a\n"),
@@ -75,6 +79,9 @@ def signature_ok(path: Path, mime: str) -> bool:
         "video/mp4": b"ftyp" in head[4:32],
         "video/quicktime": b"ftyp" in head[4:32] or b"moov" in head[4:32] or b"wide" in head[4:32],
         "video/webm": head.startswith(b"\x1a\x45\xdf\xa3"),
+        "application/pdf": head.startswith(b"%PDF"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": head.startswith(b"PK\x03\x04"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": head.startswith(b"PK\x03\x04"),
         "application/zip": head.startswith((b"PK\x03\x04", b"PK\x05\x06")),
         "application/vnd.rar": head.startswith(b"Rar!\x1a\x07"),
         "application/x-7z-compressed": head.startswith(b"7z\xbc\xaf\x27\x1c"),
@@ -349,14 +356,18 @@ def exact_duplicates(conn: DbConnection, sha: str) -> list[dict[str, Any]]:
 def run_precheck(conn: DbConnection, user: dict, session: dict, *, sha: str, path: Path) -> dict[str, Any]:
     """Pre-ingest check on the merged file. Never blocks on its own: the administrator decides.
 
-    ``path`` is the merged local file; M4 (perceptual hashes) and M6 (forbidden
-    terms in name / OCR text) add their findings here.
+    ``path`` is the merged local file. Exact duplicates (same SHA-256) and, for images,
+    perceptually similar assets (pHash + dHash, multi-index hashing) are reported here;
+    M6 adds forbidden-term findings for the file name.
     """
-    _ = path
     exact = exact_duplicates(conn, sha)
+    exact_ids = {item["assetId"] for item in exact}
+    similar: list[dict[str, Any]] = []
+    if session["asset_type"] == "IMAGE":
+        similar = [item for item in similarity.precheck_similar(conn, path) if item["assetId"] not in exact_ids]
     result: dict[str, Any] = {
         "exactDuplicates": exact,
-        "similarDuplicates": [],
+        "similarDuplicates": similar,
         "riskScore": 0,
         "riskLevel": "LOW",
         "riskHits": [],
@@ -366,8 +377,8 @@ def run_precheck(conn: DbConnection, user: dict, session: dict, *, sha: str, pat
         """
         INSERT INTO precheck_records (
             upload_id, user_id, filename, exact_duplicates, similar_duplicates, risk_score, risk_level, blocked, decision, created_at
-        ) VALUES (?, ?, ?, ?, 0, 0, 'LOW', 0, 'PENDING', ?)
+        ) VALUES (?, ?, ?, ?, ?, 0, 'LOW', 0, 'PENDING', ?)
         """,
-        (session["upload_id"], user["user_id"], session["filename"], len(exact), now_str()),
+        (session["upload_id"], user["user_id"], session["filename"], len(exact), len(similar), now_str()),
     )
     return result

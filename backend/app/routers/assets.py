@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import assets
+from .. import assets, jobs
 from ..auth import has_permission, require, require_any
 from ..db import DbConnection, get_db
 from ..errors import forbidden
@@ -96,8 +96,9 @@ def update_asset(
     asset_id: str = AssetId,
     user: dict = Depends(can_manage),
     conn: DbConnection = Depends(get_db),
+    background: BackgroundTasks = None,  # type: ignore[assignment]
 ):
-    return assets.update_asset(
+    result = assets.update_asset(
         conn,
         user,
         asset_id,
@@ -106,6 +107,8 @@ def update_asset(
         category_code=payload.categoryCode,
         tags=payload.tags,
     )
+    background.add_task(jobs.run_asset_jobs, asset_id)  # 编辑后重建索引并重新检测
+    return result
 
 
 @router.post("/{asset_id}/publish", summary="上架")

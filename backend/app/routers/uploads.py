@@ -7,11 +7,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, Path, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import assets, config, uploads
+from .. import assets, config, jobs, uploads
 from ..auth import require
 from ..db import DbConnection, get_db
 from ..errors import bad_request, too_large
@@ -78,14 +78,15 @@ def complete_upload(upload_id: str = UploadId, user: dict = Depends(can_upload),
     return uploads.complete(conn, user, upload_id)
 
 
-@router.post("/{upload_id}/commit", status_code=201, summary="确认入库，生成草稿素材（幂等）")
+@router.post("/{upload_id}/commit", status_code=201, summary="确认入库，生成草稿素材（幂等）；指纹、索引和合规检测在后台完成")
 def commit_upload(
     payload: UploadCommit,
+    background: BackgroundTasks,
     upload_id: str = UploadId,
     user: dict = Depends(can_upload),
     conn: DbConnection = Depends(get_db),
 ):
-    return assets.commit_upload(
+    result = assets.commit_upload(
         conn,
         user,
         upload_id,
@@ -95,6 +96,11 @@ def commit_upload(
         tags=payload.tags,
         confirmed=payload.confirmed,
     )
+    if result["indexStatus"] == "PENDING":
+        # 后台任务用自己的连接：必须先把入库事务提交，任务才读得到这条素材
+        conn.commit()
+        background.add_task(jobs.run_asset_jobs, result["assetId"])
+    return result
 
 
 @router.delete("/{upload_id}", status_code=204, summary="取消上传并清理暂存文件")
