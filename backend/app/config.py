@@ -47,7 +47,6 @@ MYSQL_USER = _env("MYSQL_USER", "root")
 MYSQL_PASSWORD = os.getenv("ASSETHUB_MYSQL_PASSWORD", "")
 MYSQL_DATABASE = _env("MYSQL_DATABASE", "asset_hub")
 MYSQL_CHARSET = "utf8mb4"
-SEED_DEMO = _bool("SEED_DEMO", False)  # 演示数据需显式开启；新版 seed 脚本迁移完成前保持关闭
 
 # ---------------- 对象存储 ----------------
 STORAGE_BACKEND = _env("STORAGE_BACKEND", "local").lower()  # local | s3

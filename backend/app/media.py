@@ -367,7 +367,7 @@ def placeholder_jpeg(label: str, width: int = 800, height: int = 600) -> bytes:
         try:
             box = draw.textbbox((0, 0), line, font=font)
             draw.text(((width - (box[2] - box[0])) / 2, y), line, fill=(255, 255, 255), font=font)
-        except Exception:
+        except (AttributeError, TypeError):
             draw.text((20, y), line, fill=(255, 255, 255))
         y += font_size + 10
     return _jpeg_bytes(image)
@@ -390,7 +390,7 @@ def ffmpeg_executable() -> str | None:
         import imageio_ffmpeg  # type: ignore
 
         return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
+    except (ImportError, OSError):
         return None
 
 
@@ -419,6 +419,7 @@ def video_thumbnail(path: Path, width: int) -> bytes | None:
                 "-",
             ],
             capture_output=True,
+            check=False,
             timeout=45,
         )
     except (OSError, subprocess.SubprocessError):
@@ -436,7 +437,7 @@ def thumbnail_bytes(path: Path, mime: str, width: int, label: str) -> bytes:
             data = video_thumbnail(path, width)
             if data:
                 return data
-    except Exception:
+    except OSError:
         pass
     return placeholder_jpeg(label, width=width, height=max(width, 600))
 
@@ -454,7 +455,7 @@ def generate_demo_jpeg(path: Path, label: str, width: int = 1200, height: int = 
     try:
         box = draw.textbbox((0, 0), title, font=font)
         draw.text(((width - (box[2] - box[0])) / 2, height / 2 - 30), title, fill=(255, 255, 255), font=font)
-    except Exception:
+    except (AttributeError, TypeError):
         draw.text((40, height / 2 - 30), title, fill=(255, 255, 255), font=font)
     path.write_bytes(_jpeg_bytes(image))
 
@@ -483,6 +484,7 @@ def generate_demo_video(path: Path, seconds: int = 2) -> bool:
                 str(path),
             ],
             capture_output=True,
+            check=False,
             timeout=90,
         )
         if completed.returncode == 0 and path.exists() and path.stat().st_size > 0:

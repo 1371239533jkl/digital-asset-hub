@@ -254,10 +254,7 @@ def init_db() -> None:
         from .bootstrap import ensure_baseline
 
         ensure_baseline(conn)
-    if config.SEED_DEMO:
-        from .seed import seed_if_empty
-
-        seed_if_empty()
+    # Demo 数据通过独立脚本 seed_demo.py 注入，不在启动时自动执行。
 
 
 # ---------------------------------------------------------------- query helpers
