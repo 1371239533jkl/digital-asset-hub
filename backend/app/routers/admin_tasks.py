@@ -175,3 +175,19 @@ def claim_stats(
     conn: DbConnection = Depends(get_db),
 ):
     return tasks.task_claim_stats(conn, taskId)
+
+
+class DeadlineBody(BaseModel):
+    deadlineAt: str | None = Field(None, max_length=32)
+
+
+@router.put("/{taskId}/deadline", summary="设置或取消领取截止时间（兼容路径）", include_in_schema=False)
+def set_deadline(
+    taskId: str = TaskId,
+    body: DeadlineBody = Body(...),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    tasks.update_task(conn, user, taskId, deadline_at=body.deadlineAt)
+    row = conn.one("SELECT * FROM tasks WHERE task_id = ?", (taskId,))
+    return tasks.task_payload(conn, dict(row))

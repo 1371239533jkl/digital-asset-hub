@@ -10,7 +10,6 @@ import type {
   AssistantCopyResult,
   AssistantSearchResult,
   DuplicateGroup,
-  IntelligenceItem,
   AdminAssetPage,
   AdminLoginInput,
   Asset,
@@ -49,9 +48,7 @@ import type {
   Task,
   TaskDetail,
   TaskFilters,
-  TaskInput,
   TaskPage,
-  TaskResult,
   UploadInput,
   User,
 } from './types'
@@ -271,26 +268,42 @@ export const uploadApi = {
 
 /* ---------------- 管理员任务 ---------------- */
 export const adminTaskApi = {
-  list: (filters: { page?: number; pageSize?: number; keyword?: string } = {}) =>
+  list: (filters: { page?: number; pageSize?: number; keyword?: string; status?: string } = {}) =>
     request<TaskPage>('/admin/tasks', {
       query: {
         page: filters.page ?? 1,
         pageSize: filters.pageSize ?? 20,
         keyword: filters.keyword,
+        status: filters.status || undefined,
       },
     }),
 
-  create: (input: TaskInput) =>
-    request<TaskResult>('/admin/tasks', { method: 'POST', body: input }),
+  /** 创建任务草稿（新流程：分开上传素材与任务） */
+  create: (input: { title: string; content: string }) =>
+    request<Task>('/admin/tasks', { method: 'POST', body: input }),
 
   detail: (id: string) => request<TaskDetail>(`/admin/tasks/${id}`),
 
-  /**
-   * 设置或取消领取截止时间（v2.11.0）：deadlineAt 传 null 表示长期有效。
-   * 截止时间须晚于发布时间，可设为过去时间以结束历史任务。
-   */
+  update: (id: string, input: { title?: string; content?: string; deadlineAt?: string | null; storeScope?: string }) =>
+    request<Task>(`/admin/tasks/${id}`, { method: 'PATCH', body: input }),
+
+  /** 兼容旧接口：设置截止时间 */
   setDeadline: (id: string, deadlineAt: string | null) =>
     request<Task>(`/admin/tasks/${id}/deadline`, { method: 'PUT', body: { deadlineAt } }),
+
+  /** 替换任务素材（DRAFT 阶段） */
+  setAssets: (id: string, assetIds: string[]) =>
+    request<{ taskId: string; assetCount: number }>(`/admin/tasks/${id}/assets`, {
+      method: 'PUT', body: { assetIds },
+    }),
+
+  /** 发布任务 */
+  publish: (id: string) =>
+    request<Task>(`/admin/tasks/${id}/publish`, { method: 'POST', body: {} }),
+
+  /** 结束任务 */
+  end: (id: string) =>
+    request<Task>(`/admin/tasks/${id}/end`, { method: 'POST', body: {} }),
 
   claims: (id: string, filters: ClaimFilters = {}) =>
     request<ClaimPage>(`/admin/tasks/${id}/claims`, {
@@ -383,16 +396,32 @@ export type {
 } from './types'
 
 
-/* ---------------- 智能检索与内容治理 ---------------- */
+/* ---------------- 智能检索与内容治理（新后端路径） ---------------- */
 export const intelligenceApi = {
-  duplicateGroups: (threshold = 8) =>
-    request<{ items: DuplicateGroup[]; threshold: number; algorithm: string; total: number }>(
-      '/admin/intelligence/duplicates', { query: { threshold } },
+  /** 重复检测组列表（M4）*/
+  duplicateGroups: (params: { page?: number; pageSize?: number } = {}) =>
+    request<{ items: DuplicateGroup[]; total: number; page: number; pageSize: number }>(
+      '/admin/duplicates', {
+        query: { page: params.page ?? 1, pageSize: params.pageSize ?? 20 },
+      },
     ),
-  asset: (id: string, force = false) =>
-    request<IntelligenceItem>(`/admin/intelligence/assets/${id}`, { query: { force } }),
-  search: (query: string) =>
-    request<AssistantSearchResult>('/assistant/search', { method: 'POST', body: { query } }),
-  copy: (assetId: string, query: string) =>
-    request<AssistantCopyResult>('/assistant/copy', { method: 'POST', body: { assetId, query } }),
+
+  /** 一句话找素材（M9 AI 助手） */
+  search: (q: string) =>
+    request<AssistantSearchResult>('/assistant/search', { query: { q } }),
+
+  /** 文案生成（M9 AI 助手） */
+  copy: (assetId: string, options: { tone?: string; length?: number } = {}) =>
+    request<AssistantCopyResult>(`/assistant/copy/${assetId}`, {
+      method: 'POST',
+      body: { tone: options.tone ?? 'default', length: options.length ?? 100 },
+    }),
+
+  /** M9 助手是否可用 */
+  assistantStatus: () =>
+    request<{ available: boolean; configured: boolean; breakerOpen: boolean }>('/assistant/status'),
+
+  /** M6 合规检测结果 */
+  complianceResult: (assetId: string) =>
+    request<unknown>(`/admin/compliance/${assetId}`),
 }

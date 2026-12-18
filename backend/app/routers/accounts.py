@@ -1,104 +1,101 @@
-"""Admin sub-accounts (super admin only)."""
+"""管理子账号接口：列表、创建、启用/停用（仅系统管理员）。"""
+from __future__ import annotations
 
-import sqlite3
+from fastapi import APIRouter, Body, Depends, Path
+from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends
-
-from ..db import add_operation, get_db, next_user_id
-from ..errors import conflict, not_found
-from ..schemas import AdminAccountInput, StatusInput
-from ..security import (
-    hash_password,
-    password_fingerprint,
-    require_super_admin,
-    revoke_tickets,
-)
-from ..serializers import admin_account_payload
+from ..auth import require
+from ..db import DbConnection, get_db, new_user_id, write_audit
+from ..errors import bad_request, conflict, not_found
+from ..passwords import hash_password
 from ..timeutil import now_str
 
 router = APIRouter(prefix="/api/admin/accounts", tags=["管理子账号"])
 
+can_manage = require("user:manage")
 
-@router.get("", summary="查看管理子账号")
+UserIdPath = Path(pattern=r"^.{3,64}$")
+
+
+class AccountCreateBody(BaseModel):
+    username: str = Field(..., min_length=2, max_length=32)
+    displayName: str = Field("", max_length=64)
+    password: str = Field(..., min_length=8, max_length=64)
+
+
+class StatusBody(BaseModel):
+    status: str = Field(..., pattern="^(ACTIVE|DISABLED)$")
+
+
+def _payload(row: dict) -> dict:
+    return {
+        "userId": row["user_id"],
+        "username": row["username"],
+        "displayName": row["display_name"] or row["username"],
+        "roleCode": row["role_code"],
+        "status": row["status"],
+        "createdAt": row["created_at"],
+        "lastLoginAt": row["last_login_at"],
+    }
+
+
+@router.get("", summary="管理子账号列表")
 def list_accounts(
-    admin: dict = Depends(require_super_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    rows = conn.execute(
-        "SELECT * FROM users WHERE role = 'ADMIN' AND is_super_admin = 0 AND user_id <> ? ORDER BY id ASC",
-        (admin["user_id"],),
-    ).fetchall()
-    return {"items": [admin_account_payload(dict(item)) for item in rows]}
+    rows = conn.all(
+        "SELECT * FROM users WHERE role_code != 'STAFF' AND role_code != 'EMPLOYEE' ORDER BY created_at DESC, user_id"
+    )
+    return {"items": [_payload(dict(r)) for r in rows]}
 
 
 @router.post("", summary="创建管理子账号")
 def create_account(
-    payload: AdminAccountInput,
-    admin: dict = Depends(require_super_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+    body: AccountCreateBody,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    username = payload.username.strip()
-    duplicate = conn.execute("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)", (username,)).fetchone()
-    if duplicate:
-        raise conflict("该登录账号已存在，请更换账号", "DUPLICATE_USERNAME")
-    user_id = next_user_id(conn, "ADMIN", 6)
-    password_hash = hash_password(payload.password)
-    created_at = now_str()
+    if conn.one("SELECT user_id FROM users WHERE username = ?", (body.username,)):
+        raise conflict("用户名已存在", "USERNAME_TAKEN")
+    uid = new_user_id(conn)
+    password_hash = hash_password(body.password)
     conn.execute(
         """
-        INSERT INTO users (
-            user_id, username, display_name, phone, role, store_id, store_name,
-            status, password_hash, password_fingerprint, must_change_password,
-            is_super_admin, employee_id, created_at, created_by
-        ) VALUES (?, ?, ?, NULL, 'ADMIN', NULL, '总部素材组', 'ACTIVE', ?, ?, 0, 0, NULL, ?, ?)
+        INSERT INTO users (user_id, username, display_name, role_code, status,
+            password_hash, password_version, must_change_password, failed_attempts, created_at)
+        VALUES (?, ?, ?, 'ASSET_ADMIN', 'ACTIVE', ?, 1, 0, 0, ?)
         """,
-        (
-            user_id,
-            username,
-            payload.displayName.strip(),
-            password_hash,
-            password_fingerprint(password_hash),
-            created_at,
-            admin["user_id"],
-        ),
+        (uid, body.username, body.displayName or body.username, password_hash, now_str()),
     )
-    add_operation(
-        conn,
-        action="ACCOUNT_CREATE",
-        operator=admin,
-        target_type="ADMIN_ACCOUNT",
-        target_id=user_id,
-        target_name=username,
-        after_state="ACTIVE",
+    write_audit(
+        conn, action="ACCOUNT_CREATE", operator=user, target_type="USER", target_id=uid,
+        detail={"username": body.username}, result="SUCCESS", error_code=None,
     )
-    row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
-    return admin_account_payload(dict(row))
+    row = conn.one("SELECT * FROM users WHERE user_id = ?", (uid,))
+    return _payload(dict(row))
 
 
-@router.put("/{user_id}/status", summary="启用或停用管理子账号")
-def set_account_status(
-    user_id: str,
-    payload: StatusInput,
-    admin: dict = Depends(require_super_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+@router.put("/{userId}/status", summary="启用或停用管理子账号")
+def set_status(
+    userId: str = UserIdPath,
+    body: StatusBody = Body(...),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
-    if row is None or row["role"] != "ADMIN" or row["is_super_admin"]:
-        raise not_found("账号不存在")
-    account = dict(row)
-    if account["status"] != payload.status:
-        conn.execute("UPDATE users SET status = ? WHERE user_id = ?", (payload.status, user_id))
-        if payload.status == "DISABLED":
-            revoke_tickets(conn, user_id)
-        add_operation(
-            conn,
-            action="ACCOUNT_STATUS",
-            operator=admin,
-            target_type="ADMIN_ACCOUNT",
-            target_id=user_id,
-            target_name=account.get("username"),
-            before_state=account["status"],
-            after_state=payload.status,
-        )
-        account["status"] = payload.status
-    return admin_account_payload(account)
+    row = conn.one("SELECT * FROM users WHERE user_id = ?", (UserId := userId,))
+    if row is None:
+        raise not_found("账号不存在", "USER_NOT_FOUND")
+    if row["role_code"] not in ("ASSET_ADMIN", "SYS_ADMIN"):
+        raise bad_request("只能管理管理员账号", "WRONG_ROLE")
+    conn.execute(
+        "UPDATE users SET status = ? WHERE user_id = ?", (body.status, UserId)
+    )
+    if body.status == "DISABLED":
+        conn.execute("DELETE FROM file_tickets WHERE user_id = ?", (UserId,))
+    write_audit(
+        conn, action="ACCOUNT_STATUS", operator=user, target_type="USER", target_id=UserId,
+        detail={"status": body.status}, result="SUCCESS", error_code=None,
+    )
+    row = conn.one("SELECT * FROM users WHERE user_id = ?", (UserId,))
+    return _payload(dict(row))

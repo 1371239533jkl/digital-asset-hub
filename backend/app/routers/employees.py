@@ -1,102 +1,100 @@
-"""Employee accounts: list, detail and enable/disable."""
+"""员工账号接口：列表、详情、启用/停用（素材管理员可查）。"""
+from __future__ import annotations
 
-import sqlite3
+from fastapi import APIRouter, Body, Depends, Path, Query
+from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends, Query
-
-from ..db import add_operation, get_db
+from ..auth import require
+from ..db import DbConnection, get_db, write_audit
 from ..errors import bad_request, not_found
-from ..schemas import StatusInput
-from ..security import require_admin, revoke_tickets
-from ..serializers import employee_payload
 
 router = APIRouter(prefix="/api/admin/employees", tags=["员工账号"])
 
+can_manage = require("user:manage")
 
-@router.get("", summary="员工基本信息列表")
-def list_employees(
-    page: int = Query(1, ge=1, le=1_000_000),
-    pageSize: int = Query(20, ge=1, le=1_000_000),
-    keyword: str | None = None,
-    status: str | None = None,
-    _: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
-):
-    if status and status not in {"ACTIVE", "DISABLED"}:
-        raise bad_request("status 取值不合法")
-    size = max(1, min(pageSize, 100))
-    sql = "SELECT * FROM users WHERE role = 'EMPLOYEE'"
-    params: list = []
-    if status:
-        sql += " AND status = ?"
-        params.append(status)
-    sql += " ORDER BY user_id DESC"
-    rows = [dict(item) for item in conn.execute(sql, params).fetchall()]
-    text = (keyword or "").strip().lower()
-    if text:
-        rows = [
-            item
-            for item in rows
-            if any(
-                text in (str(item.get(field) or "")).lower()
-                for field in ("user_id", "employee_id", "display_name", "phone", "store_name")
-            )
-        ]
-    items = [employee_payload(item) for item in rows]
-    start = (page - 1) * size
+UserIdPath = Path(min_length=1, max_length=64)
+
+
+class StatusBody(BaseModel):
+    status: str = Field(..., pattern="^(ACTIVE|DISABLED)$")
+
+
+def _payload(row: dict) -> dict:
     return {
-        "items": items[start : start + size],
-        "total": len(items),
-        "page": page,
-        "pageSize": size,
+        "userId": row["user_id"],
+        "username": row["username"],
+        "displayName": row["display_name"] or row["username"],
+        "phone": row["phone"] or "",
+        "storeCode": row["store_code"] or "",
+        "status": row["status"],
+        "mustChangePassword": bool(row["must_change_password"]),
+        "createdAt": row["created_at"],
+        "lastLoginAt": row["last_login_at"],
     }
 
 
-@router.get("/{user_id}", summary="员工基本信息详情")
+@router.get("", summary="员工账号列表")
+def list_employees(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=100),
+    keyword: str | None = Query(None),
+    status: str | None = Query(None),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    where = ["role_code = 'STAFF'"]
+    params: list[object] = []
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        where.append("(username LIKE ? OR display_name LIKE ? OR phone LIKE ? OR store_code LIKE ?)")
+        params += [kw, kw, kw, kw]
+    if status:
+        where.append("status = ?")
+        params.append(status)
+    cond = " AND ".join(where)
+    total = int(conn.scalar(f"SELECT COUNT(*) FROM users WHERE {cond}", params) or 0)
+    rows = conn.all(
+        f"SELECT * FROM users WHERE {cond} ORDER BY created_at DESC, user_id LIMIT ? OFFSET ?",
+        (*params, pageSize, (page - 1) * pageSize),
+    )
+    return {
+        "items": [_payload(dict(r)) for r in rows],
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+    }
+
+
+@router.get("/{userId}", summary="员工账号详情")
 def employee_detail(
-    user_id: str,
-    _: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+    userId: str = UserIdPath,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    row = conn.execute(
-        "SELECT * FROM users WHERE user_id = ? AND role = 'EMPLOYEE'",
-        (user_id,),
-    ).fetchone()
+    row = conn.one("SELECT * FROM users WHERE user_id = ? AND role_code = 'STAFF'", (userId,))
     if row is None:
-        raise not_found("员工不存在")
-    return employee_payload(dict(row))
+        raise not_found("员工不存在", "USER_NOT_FOUND")
+    return _payload(dict(row))
 
 
-@router.put("/{user_id}/status", summary="启用或停用员工")
-def set_employee_status(
-    user_id: str,
-    payload: StatusInput,
-    admin: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+@router.put("/{userId}/status", summary="启用或停用员工账号")
+def set_status(
+    userId: str = UserIdPath,
+    body: StatusBody = Body(...),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    row = conn.execute(
-        "SELECT * FROM users WHERE user_id = ? AND role = 'EMPLOYEE'",
-        (user_id,),
-    ).fetchone()
+    row = conn.one("SELECT * FROM users WHERE user_id = ?", (userId,))
     if row is None:
-        raise not_found("员工不存在")
-    employee = dict(row)
-    if employee["status"] != payload.status:
-        conn.execute(
-            "UPDATE users SET status = ? WHERE user_id = ?",
-            (payload.status, user_id),
-        )
-        if payload.status == "DISABLED":
-            revoke_tickets(conn, user_id)
-        add_operation(
-            conn,
-            action="ACCOUNT_STATUS",
-            operator=admin,
-            target_type="EMPLOYEE_ACCOUNT",
-            target_id=user_id,
-            target_name=employee.get("display_name") or employee.get("employee_id"),
-            before_state=employee["status"],
-            after_state=payload.status,
-        )
-        employee["status"] = payload.status
-    return employee_payload(employee)
+        raise not_found("用户不存在", "USER_NOT_FOUND")
+    if row["role_code"] not in ("STAFF", "EMPLOYEE"):
+        raise bad_request("只能管理员工账号", "WRONG_ROLE")
+    conn.execute("UPDATE users SET status = ? WHERE user_id = ?", (body.status, userId))
+    if body.status == "DISABLED":
+        conn.execute("DELETE FROM file_tickets WHERE user_id = ?", (userId,))
+    write_audit(
+        conn, action="EMPLOYEE_STATUS", operator=user, target_type="USER", target_id=userId,
+        detail={"status": body.status}, result="SUCCESS", error_code=None,
+    )
+    row = conn.one("SELECT * FROM users WHERE user_id = ?", (userId,))
+    return _payload(dict(row))

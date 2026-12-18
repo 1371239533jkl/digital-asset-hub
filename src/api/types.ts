@@ -315,8 +315,10 @@ export interface Session {
 
 export interface Task {
   id: string
+  taskId: string
   title: string
   content: string
+  status?: string
   publishedAt: string
   claimCount: number
   claimed: boolean

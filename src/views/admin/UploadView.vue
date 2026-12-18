@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { adminAssetApi, adminTaskApi, categoryApi } from '../../api'
 import type { AssetType, Category, CategoryCode } from '../../api/types'
-import { makeRequestId, runUpload } from '../../composables/useUpload'
+import { runUpload } from '../../composables/useUpload'
 import { useToast } from '../../composables/useToast'
 import { formatBytes, toApiDateTime } from '../../utils/format'
 import {
@@ -610,18 +610,27 @@ async function submitTask() {
       },
     })
 
-    const result = await adminTaskApi.create({
-      requestId: makeRequestId('task'),
-      title: task.title.trim(),
-      content: task.content.trim(),
+  const result = await adminTaskApi.create({
+    title: task.title.trim(),
+    content: task.content.trim(),
+  })
+  if (task.deadlineAt) {
+    await adminTaskApi.setDeadline(result.taskId, toApiDateTime(task.deadlineAt))
+  }
+  if (session.assetId) {
+    await adminTaskApi.setAssets(result.taskId, [session.assetId])
+  } else {
+    const created = await adminAssetApi.create({
+      name: task.title.trim(),
       uploadSessionId: session.id,
-      deadlineAt: task.deadlineAt ? toApiDateTime(task.deadlineAt) : undefined,
     })
+    await adminTaskApi.setAssets(result.taskId, [created.assetId])
+  }
+  await adminTaskApi.publish(result.taskId)
 
     file.status = 'done'
     file.percent = 100
     success('任务已发布')
-    // 与素材入库一致：留在本页，清空表单方便接着发布下一个活动包
     clearFiles()
     task.title = ''
     task.content = ''

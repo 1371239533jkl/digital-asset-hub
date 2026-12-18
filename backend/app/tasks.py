@@ -61,6 +61,8 @@ def _task_stores(conn: DbConnection, task_id: str) -> list[str]:
 def task_payload(conn: DbConnection, task: dict, *, include_assets: bool = False) -> dict[str, Any]:
     claim_count = int(conn.scalar("SELECT COUNT(*) FROM claims WHERE task_id = ?", (task["task_id"],)) or 0)
     payload: dict[str, Any] = {
+        # id 是前端历史字段别名，taskId 是新字段
+        "id": task["task_id"],
         "taskId": task["task_id"],
         "title": task["title"],
         "content": task["content"],
@@ -326,13 +328,22 @@ def list_staff_tasks(
     page_rows = rows[(page - 1) * page_size : page * page_size]
     items = []
     for r in page_rows:
+        status = _claim_status(conn, r["task_id"], user["user_id"])
+        claimed_row = conn.one(
+            "SELECT claimed_at FROM claims WHERE task_id = ? AND user_id = ?",
+            (r["task_id"], user["user_id"]),
+        )
         items.append({
+            "id": r["task_id"],
             "taskId": r["task_id"],
             "title": r["title"],
             "content": r["content"],
+            "status": r["status"],
             "publishedAt": r["published_at"],
             "deadlineAt": r["deadline_at"],
-            "claimStatus": _claim_status(conn, r["task_id"], user["user_id"]),
+            "claimStatus": status,
+            "claimed": status == "CLAIMED",
+            "claimedAt": claimed_row["claimed_at"] if claimed_row else None,
             "assetCount": int(conn.scalar("SELECT COUNT(*) FROM task_assets WHERE task_id = ?", (r["task_id"],)) or 0),
         })
     return {"items": items, "total": total, "page": page, "pageSize": page_size}
@@ -342,9 +353,16 @@ def staff_task_detail(conn: DbConnection, user: dict, task_id: str) -> dict[str,
     task = _require_task(conn, task_id)
     if not _task_visible_to(task, user, conn) and not has_permission(user, "task:manage"):
         raise not_found("任务不存在或已下架", "TASK_NOT_AVAILABLE")
+    status = _claim_status(conn, task_id, user["user_id"])
+    claimed_row = conn.one(
+        "SELECT claimed_at FROM claims WHERE task_id = ? AND user_id = ?",
+        (task_id, user["user_id"]),
+    )
     return {
         **task_payload(conn, task, include_assets=True),
-        "claimStatus": _claim_status(conn, task_id, user["user_id"]),
+        "claimStatus": status,
+        "claimed": status == "CLAIMED",
+        "claimedAt": claimed_row["claimed_at"] if claimed_row else None,
     }
 
 
@@ -355,7 +373,12 @@ def claim_task(conn: DbConnection, user: dict, task_id: str) -> dict[str, Any]:
     if not has_permission(user, "task:claim"):
         raise forbidden("缺少权限：task:claim", "PERMISSION_DENIED")
     if conn.scalar("SELECT 1 FROM claims WHERE task_id = ? AND user_id = ?", (task_id, user["user_id"])):
-        raise conflict("已领取过此任务", "ALREADY_CLAIMED")
+        # 幂等：已领取时返回当前状态，不报错
+        claimed_row = conn.one(
+            "SELECT claimed_at FROM claims WHERE task_id = ? AND user_id = ?",
+            (task_id, user["user_id"]),
+        )
+        return {"taskId": task_id, "id": task_id, "claimStatus": "CLAIMED", "claimed": True, "claimedAt": claimed_row["claimed_at"]}
     conn.execute(
         "INSERT INTO claims (task_id, user_id, store_code, claimed_at) VALUES (?, ?, ?, ?)",
         (task_id, user["user_id"], user.get("store_code"), now_str()),
@@ -366,7 +389,7 @@ def claim_task(conn: DbConnection, user: dict, task_id: str) -> dict[str, Any]:
         detail={"title": task["title"]},
         result="SUCCESS", error_code=None,
     )
-    return {"taskId": task_id, "claimStatus": "CLAIMED", "claimedAt": now_str()}
+    return {"taskId": task_id, "id": task_id, "claimStatus": "CLAIMED", "claimed": True, "claimedAt": now_str()}
 
 
 # ---------------------------------------------------------------- ZIP streaming

@@ -229,6 +229,7 @@ let taskSeq = 0
 
 const tasks: Task[] = taskSeeds.map((seed, index) => ({
   id: String(++taskSeq),
+  taskId: String(taskSeq),
   title: seed.title,
   content: seed.content,
   publishedAt: seed.publishedAt,
@@ -814,6 +815,7 @@ export function mockRequest<T>(path: string, options: MockRequestOptions = {}): 
         const deadlineAt = str(body.deadlineAt) || null
         const created: Task = {
           id,
+          taskId: id,
           title: str(body.title) || '未命名任务',
           content: str(body.content),
           publishedAt: NOW,

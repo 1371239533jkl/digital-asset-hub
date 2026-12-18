@@ -57,8 +57,10 @@ export function getAuthToken(): string | null {
 
 type QueryValue = string | number | boolean | null | undefined
 
+export type RequestMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: RequestMethod
   query?: Record<string, QueryValue>
   body?: unknown
   headers?: Record<string, string>

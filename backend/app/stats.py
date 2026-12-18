@@ -301,8 +301,34 @@ def dashboard(conn: DbConnection) -> dict[str, Any]:
     # 检测统计
     det = detection_stats(conn)
 
+    # 兼容前端 Dashboard 类型字段
+    asset_counts = [
+        {"categoryCode": cat, "status": stat, "count": cnt}
+        for stat, stat_dict in [
+            (s, {r["asset_type"]: r["cnt"] for r in conn.all(
+                "SELECT asset_type, COUNT(*) AS cnt FROM assets WHERE deleted_at IS NULL AND parent_id IS NULL AND status = ? GROUP BY asset_type",
+                (s,),
+            )})
+            for s in ("DRAFT", "PUBLISHED", "OFFLINE")
+        ]
+        for cat, cnt in stat_dict.items()
+    ]
+    task_total = int(conn.scalar("SELECT COUNT(*) FROM tasks") or 0)
+    download_total = int(conn.scalar("SELECT COUNT(*) FROM download_logs") or 0)
+    employee_total = int(conn.scalar("SELECT COUNT(*) FROM users WHERE role_code = 'STAFF'") or 0)
+    participant_total = int(conn.scalar("SELECT COUNT(DISTINCT user_id) FROM claims") or 0)
+    claim_total = int(conn.scalar("SELECT COUNT(*) FROM claims") or 0)
+
     return {
         "asOf": now_str(),
+        # 旧格式字段（前端 Dashboard 类型）
+        "assetCounts": asset_counts,
+        "taskCount": task_total,
+        "downloadRequestCount": download_total,
+        "employeeCount": employee_total,
+        "participantCount": participant_total,
+        "claimCount": claim_total,
+        # 新格式字段（M8 大屏）
         "assets": {
             "total": asset_total,
             "byType": asset_by_type,

@@ -87,6 +87,7 @@ def preview_ticket(asset_id: str = AssetId, user: dict = Depends(can_browse), co
 
 
 @router.post("/assets/{asset_id}/download-ticket", tags=FILES, summary="申请一次性下载票据")
+@router.post("/assets/{asset_id}/download", tags=FILES, summary="申请下载票据（兼容路径）", include_in_schema=False)
 def download_ticket(
     payload: DownloadTicketInput | None = None,
     asset_id: str = AssetId,
@@ -125,6 +126,7 @@ def download_file(ticket: str = Ticket, conn: DbConnection = Depends(get_db)):
 
 
 @router.get("/my/downloads", tags=MINE, summary="本人下载记录")
+@router.get("/downloads", tags=MINE, summary="本人下载记录（别名）", include_in_schema=False)
 def my_downloads(
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
