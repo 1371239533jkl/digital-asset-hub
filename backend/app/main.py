@@ -24,6 +24,7 @@ from .routers import (
     account,
     admin_tasks,
     assets,
+    assistant,
     auth,
     categories,
     compliance,
@@ -42,7 +43,7 @@ TRACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{7,63}$")
 # 已迁移到新数据层与 RBAC 的路由；其余模块迁移完成后逐个加入。
 ROUTERS = (
     auth.router, account.router, categories.router, uploads.router, assets.router, library.router, duplicates.router,
-    search.router, compliance.router, admin_tasks.router, tasks_router.router, stats.router,
+    search.router, compliance.router, admin_tasks.router, tasks_router.router, stats.router, assistant.router,
 )
 
 
