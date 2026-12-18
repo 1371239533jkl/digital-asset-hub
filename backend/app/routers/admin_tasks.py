@@ -1,231 +1,177 @@
-"""Admin task publishing, detail, claims and deadlines."""
+"""M7 管理端任务接口：草稿创建/编辑/发布/结束、素材与门店范围、领取明细与统计。"""
 
-import sqlite3
+from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Path, Query
+from pydantic import BaseModel, Field
 
-from .. import config
-from ..db import add_operation, get_db
-from ..errors import bad_request, conflict, not_found, unavailable
-from ..schemas import DeadlineInput, TaskInput
-from ..security import require_admin
-from ..serializers import (
-    claim_payload,
-    clamp_page_size,
-    page_result,
-    task_detail_payload,
-    task_payload,
-)
-from ..services import (
-    ensure_material_session,
-    expand_archive,
-    get_asset,
-    insert_asset,
-    parse_deadline,
-)
-from ..timeutil import is_past, now, now_str, parse
+from .. import tasks
+from ..auth import require
+from ..db import DbConnection, get_db
+from ..errors import bad_request, not_found
 
 router = APIRouter(prefix="/api/admin/tasks", tags=["任务管理"])
 
+can_manage = require("task:manage")
 
-def _task_result(task: dict) -> dict:
+
+class TaskCreateBody(BaseModel):
+    title: str = Field(..., min_length=1, max_length=100)
+    content: str = Field("", max_length=2000)
+
+
+class TaskUpdateBody(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=100)
+    content: str | None = Field(None, max_length=2000)
+    deadlineAt: str | None = Field(None, max_length=32)
+    storeScope: str | None = Field(None, pattern="^(ALL|SPECIFIC)$")
+
+
+class TaskAssetsBody(BaseModel):
+    assetIds: list[str] = Field(..., min_length=1, max_length=200)
+
+
+class TaskStoresBody(BaseModel):
+    storeCodes: list[str] = Field(..., max_length=200)
+
+
+TaskId = Path(pattern=r"^TK\d+$")
+
+
+@router.get("", summary="任务列表（含领取数）")
+def list_tasks(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=100),
+    status: str | None = Query(None),
+    keyword: str | None = Query(None),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    where = ["1=1"]
+    params: list[object] = []
+    if status:
+        if status not in tasks.TASK_STATUSES:
+            raise bad_request(f"任务状态不合法：{status}", "VALIDATION_ERROR")
+        where.append("status = ?")
+        params.append(status)
+    if keyword:
+        where.append("title LIKE ?")
+        params.append(f"%{keyword.strip()}%")
+    total = int(conn.scalar(
+        f"SELECT COUNT(*) FROM tasks WHERE {' AND '.join(where)}", params
+    ) or 0)
+    rows = conn.all(
+        f"""
+        SELECT * FROM tasks
+        WHERE {' AND '.join(where)}
+        ORDER BY created_at DESC, task_id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (*params, pageSize, (page - 1) * pageSize),
+    )
     return {
-        "taskId": str(task["id"]),
-        "activityAssetId": task["asset_id"],
-        "publishedAt": task["published_at"],
-        "deadlineAt": task["deadline_at"],
-        "expired": is_past(task["deadline_at"]),
+        "items": [tasks.task_payload(conn, dict(r)) for r in rows],
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
     }
 
 
-@router.get("", summary="管理任务及领取数量")
-def list_tasks(
-    page: int = Query(1, ge=1, le=1_000_000),
-    pageSize: int = Query(20, ge=1, le=1_000_000),
-    keyword: str | None = None,
-    admin: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+@router.post("", summary="创建任务草稿")
+def create_task(
+    body: TaskCreateBody,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    size = clamp_page_size(pageSize)
-    rows = [dict(item) for item in conn.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()]
-    text = (keyword or "").strip().lower()
-    if text:
-        rows = [item for item in rows if text in item["title"].lower()]
-    items = [task_payload(conn, item, None) for item in rows]
-    return page_result(items, page, size)
+    task = tasks.create_task(conn, user, title=body.title, content=body.content)
+    return tasks.task_payload(conn, task, include_assets=True)
 
 
-@router.post("", summary="发布任务及本次活动包")
+@router.get("/{taskId}", summary="任务详情（含素材与门店）")
+def get_task(
+    taskId: str = TaskId,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    row = conn.one("SELECT * FROM tasks WHERE task_id = ?", (taskId,))
+    if row is None:
+        raise not_found("任务不存在", "TASK_NOT_FOUND")
+    return tasks.task_payload(conn, dict(row), include_assets=True)
+
+
+@router.patch("/{taskId}", summary="编辑任务（标题、说明、截止时间、门店范围）")
+def update_task(
+    taskId: str = TaskId,
+    body: TaskUpdateBody = Body(None),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    tasks.update_task(
+        conn, user, taskId,
+        title=body.title if body else None,
+        content=body.content if body else None,
+        deadline_at=body.deadlineAt if body and body.deadlineAt is not None else ...,
+        store_scope=body.storeScope if body else None,
+    )
+    row = conn.one("SELECT * FROM tasks WHERE task_id = ?", (taskId,))
+    return tasks.task_payload(conn, dict(row), include_assets=True)
+
+
+@router.put("/{taskId}/assets", summary="替换任务素材列表（仅草稿）")
+def replace_assets(
+    taskId: str = TaskId,
+    body: TaskAssetsBody = Body(...),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    return tasks.set_task_assets(conn, user, taskId, body.assetIds)
+
+
+@router.put("/{taskId}/stores", summary="替换任务指定门店列表（仅草稿，范围 SPECIFIC 时有效）")
+def replace_stores(
+    taskId: str = TaskId,
+    body: TaskStoresBody = Body(...),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
+):
+    return tasks.set_task_stores(conn, user, taskId, body.storeCodes)
+
+
+@router.post("/{taskId}/publish", summary="发布任务")
 def publish_task(
-    payload: TaskInput,
-    admin: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+    taskId: str = TaskId,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    deadline_at = parse_deadline(payload.deadlineAt)
-    if deadline_at is not None and parse(deadline_at) is not None and parse(deadline_at) <= now():
-        raise bad_request("领取截止时间必须晚于当前时间")
-
-    duplicate = conn.execute("SELECT * FROM tasks WHERE request_id = ?", (payload.requestId,)).fetchone()
-    if duplicate is not None:
-        task = dict(duplicate)
-        if (
-            task["title"] != payload.title.strip()
-            or task["content"] != payload.content
-            or (task["deadline_at"] or None) != (deadline_at or None)
-        ):
-            raise conflict("同一请求标识不能改变任务内容")
-        return _task_result(task)
-
-    session = ensure_material_session(conn, payload.uploadSessionId, admin)
-    if session["purpose"] != "TASK_PACKAGE":
-        raise bad_request("该上传会话不能用于发布任务")
-    if session["status"] == "COMMITTED" and session.get("task_id"):
-        task = conn.execute("SELECT * FROM tasks WHERE id = ?", (session["task_id"],)).fetchone()
-        if task is not None:
-            task = dict(task)
-            if (
-                task["request_id"] != payload.requestId
-                or task["title"] != payload.title.strip()
-                or task["content"] != payload.content
-                or (task["deadline_at"] or None) != (deadline_at or None)
-            ):
-                raise conflict("同一上传会话不能改变任务内容")
-            return _task_result(task)
-    if session["status"] != "FILE_READY":
-        raise conflict("上传会话尚未就绪", "UPLOAD_NOT_READY")
-    if session["category_code"] != "CAMPAIGN" or session["asset_type"] != "ARCHIVE":
-        raise bad_request("任务素材包必须使用活动分类的压缩包")
-
-    source = (config.DATA_DIR / session["file_path"]).resolve() if session.get("file_path") else None
-    if source is None or not source.exists():
-        raise unavailable("存储文件不存在，请重新上传")
-
-    published_at = now_str()
-    cursor = conn.execute(
-        """
-        INSERT INTO tasks (title, content, published_at, deadline_at, asset_id, request_id, created_by, created_at)
-        VALUES (?, ?, ?, ?, '', ?, ?, ?)
-        """,
-        (
-            payload.title.strip(),
-            payload.content,
-            published_at,
-            deadline_at,
-            payload.requestId,
-            admin["user_id"],
-            published_at,
-        ),
-    )
-    task_id = str(cursor.lastrowid)
-    asset = insert_asset(
-        conn,
-        name=payload.title.strip(),
-        asset_type="ARCHIVE",
-        category_code="CAMPAIGN",
-        mime_type=session["mime_type"],
-        file_size=session["size"] or session["declared_size"],
-        status="PUBLISHED",
-        original_filename=session["filename"],
-        file_path=session["file_path"],
-        sha256=session.get("sha256"),
-        task_id=task_id,
-        published_at=published_at,
-    )
-    conn.execute("UPDATE tasks SET asset_id = ? WHERE id = ?", (asset["asset_id"], task_id))
-    expand_archive(conn, asset, require_media=False)
-    conn.execute(
-        "UPDATE upload_sessions SET status = 'COMMITTED', asset_id = ?, task_id = ?, updated_at = ? WHERE id = ?",
-        (asset["asset_id"], task_id, now_str(), session["id"]),
-    )
-    add_operation(
-        conn,
-        action="TASK_PUBLISH",
-        operator=admin,
-        target_type="TASK",
-        target_id=task_id,
-        target_name=payload.title.strip(),
-        after_state="PUBLISHED",
-        locator={"bucket": asset["bucket"], "objectKey": asset["object_key"]},
-    )
-    task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    return _task_result(dict(task))
+    task = tasks.publish_task(conn, user, taskId)
+    return tasks.task_payload(conn, task, include_assets=True)
 
 
-@router.get("/{task_id}", summary="管理任务详情")
-def task_detail(
-    task_id: str,
-    admin: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+@router.post("/{taskId}/end", summary="结束任务")
+def end_task(
+    taskId: str = TaskId,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    if task is None:
-        raise not_found("任务不存在")
-    task = dict(task)
-    asset = get_asset(conn, task["asset_id"], include_deleted=True)
-    if asset is None:
-        raise not_found("任务活动包不存在")
-    return task_detail_payload(conn, task, asset, admin=True, user_id=admin["user_id"])
+    task = tasks.end_task(conn, user, taskId)
+    return tasks.task_payload(conn, task, include_assets=True)
 
 
-@router.get("/{task_id}/claims", summary="任务领取明细")
-def task_claims(
-    task_id: str,
-    page: int = Query(1, ge=1, le=1_000_000),
-    pageSize: int = Query(20, ge=1, le=1_000_000),
-    keyword: str | None = None,
-    _: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+@router.get("/{taskId}/claims", summary="任务领取明细")
+def list_claims(
+    taskId: str = TaskId,
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=100),
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    task = conn.execute("SELECT id FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    if task is None:
-        raise not_found("任务不存在")
-    size = clamp_page_size(pageSize)
-    rows = [
-        dict(item)
-        for item in conn.execute(
-            "SELECT * FROM claims WHERE task_id = ? ORDER BY claimed_at ASC",
-            (task_id,),
-        ).fetchall()
-    ]
-    text = (keyword or "").strip().lower()
-    if text:
-        rows = [
-            item
-            for item in rows
-            if text in (item.get("display_name") or "").lower()
-            or text in (item.get("store_name") or "").lower()
-        ]
-    items = [claim_payload(item) for item in rows]
-    return page_result(items, page, size)
+    return tasks.task_claims(conn, taskId, page=page, page_size=pageSize)
 
 
-@router.put("/{task_id}/deadline", summary="设置已有任务的截止时间")
-def set_deadline(
-    task_id: str,
-    payload: DeadlineInput,
-    admin: dict = Depends(require_admin),
-    conn: sqlite3.Connection = Depends(get_db),
+@router.get("/{taskId}/claim-stats", summary="任务按门店领取统计")
+def claim_stats(
+    taskId: str = TaskId,
+    user: dict = Depends(can_manage),
+    conn: DbConnection = Depends(get_db),
 ):
-    task_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    if task_row is None:
-        raise not_found("任务不存在")
-    task = dict(task_row)
-    deadline_at = parse_deadline(payload.deadlineAt)
-    if deadline_at is not None and parse(deadline_at) is not None:
-        if parse(deadline_at) <= parse(task["published_at"]):
-            raise bad_request("领取截止时间必须晚于任务发布时间")
-    changed = deadline_at != task["deadline_at"]
-    conn.execute("UPDATE tasks SET deadline_at = ? WHERE id = ?", (deadline_at, task_id))
-    if changed:
-        add_operation(
-            conn,
-            action="TASK_DEADLINE",
-            operator=admin,
-            target_type="TASK",
-            target_id=task_id,
-            target_name=task["title"],
-            before_state=task["deadline_at"] or "",
-            after_state=deadline_at or "",
-        )
-    task["deadline_at"] = deadline_at
-    return task_payload(conn, task, None)
+    return tasks.task_claim_stats(conn, taskId)

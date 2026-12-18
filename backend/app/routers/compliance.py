@@ -101,7 +101,7 @@ def rescan_asset(
         raise not_found("素材不存在", "ASSET_NOT_FOUND")
     summary = compliance.scan_asset(conn, dict(asset))
     write_audit(
-        conn, action="COMPLIANCE_RESCAN", operator=user["user_id"],
+        conn, action="COMPLIANCE_RESCAN", operator=user,
         target_type="ASSET", target_id=assetId,
         detail={"score": summary["score"], "level": summary["level"]},
         result="SUCCESS", error_code=None,
@@ -162,7 +162,7 @@ def review_hit(
         (status, hit["asset_id"]),
     )
     write_audit(
-        conn, action="COMPLIANCE_REVIEW", operator=user["user_id"],
+        conn, action="COMPLIANCE_REVIEW", operator=user,
         target_type="COMPLIANCE_HIT", target_id=str(hitId),
         detail={"verdict": verdict, "assetId": hit["asset_id"], "term": hit["term"]},
         result="SUCCESS", error_code=None,
@@ -243,7 +243,7 @@ def create_term(
     )
     compliance.invalidate_cache()
     write_audit(
-        conn, action="TERM_CREATE", operator=user["user_id"],
+        conn, action="TERM_CREATE", operator=user,
         target_type="FORBIDDEN_TERM", target_id=body.term,
         detail={"term": body.term, "severity": body.severity, "category": body.category},
         result="SUCCESS", error_code=None,
@@ -272,7 +272,7 @@ def update_term(
     )
     compliance.invalidate_cache()
     write_audit(
-        conn, action="TERM_UPDATE", operator=user["user_id"],
+        conn, action="TERM_UPDATE", operator=user,
         target_type="FORBIDDEN_TERM", target_id=row["term"],
         detail={"category": category, "severity": severity, "enabled": bool(enabled)},
         result="SUCCESS", error_code=None,
@@ -293,7 +293,7 @@ def delete_term(
     conn.execute("DELETE FROM forbidden_terms WHERE id = ?", (termId,))
     compliance.invalidate_cache()
     write_audit(
-        conn, action="TERM_DELETE", operator=user["user_id"],
+        conn, action="TERM_DELETE", operator=user,
         target_type="FORBIDDEN_TERM", target_id=row["term"],
         detail={"term": row["term"]},
         result="SUCCESS", error_code=None,
@@ -376,7 +376,7 @@ def add_variant(
     )
     compliance.invalidate_cache()
     write_audit(
-        conn, action="VARIANT_CREATE", operator=user["user_id"],
+        conn, action="VARIANT_CREATE", operator=user,
         target_type="TERM_VARIANT", target_id=f"{termId}:{body.variant}",
         detail={"term": row["term"], "variant": body.variant, "source": body.source},
         result="SUCCESS", error_code=None,
@@ -411,7 +411,7 @@ def generate_variants(
         )
         inserted += 1
     write_audit(
-        conn, action="VARIANT_GENERATE", operator=user["user_id"],
+        conn, action="VARIANT_GENERATE", operator=user,
         target_type="FORBIDDEN_TERM", target_id=row["term"],
         detail={"generated": inserted},
         result="SUCCESS", error_code=None,
@@ -443,7 +443,7 @@ def review_variant(
     )
     compliance.invalidate_cache()
     write_audit(
-        conn, action="VARIANT_REVIEW", operator=user["user_id"],
+        conn, action="VARIANT_REVIEW", operator=user,
         target_type="TERM_VARIANT", target_id=str(variantId),
         detail={"termId": termId, "variant": v["variant"], "status": body.status},
         result="SUCCESS", error_code=None,

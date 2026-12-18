@@ -64,7 +64,7 @@ class Client:
         return status, response_headers, payload
 
     def json(self, method, path, body=None, expect=200, headers=None, raw=None):
-        status, response_headers, payload = self.request(
+        _status, _response_headers, payload = self.request(
             method, path, body=body, raw=raw, headers=headers, expect=expect
         )
         return json.loads(payload) if payload else None
@@ -103,7 +103,7 @@ def wait_ready(process):
             with urllib.request.urlopen(ROOT + "/health", timeout=2) as response:
                 if response.status == 200:
                     return
-        except Exception:
+        except OSError:
             time.sleep(0.5)
     raise RuntimeError("server did not become ready")
 
@@ -377,6 +377,17 @@ def run_checks():
     )
     assert keyword_history["total"] >= 1
     print("ok task publish + employee claim idempotency + download + history")
+
+    # ---------- task assets/claims endpoints ----------
+    emp_tasks = employee.json("GET", f"/api/tasks/{task['taskId']}")
+    assert "assets" in emp_tasks and len(emp_tasks["assets"]) == 2
+    assert any(a["assetType"] == "IMAGE" for a in emp_tasks["assets"])
+    claim_stats = admin.json("GET", f"/api/admin/tasks/{task['taskId']}/claim-stats")
+    assert "byStore" in claim_stats
+    employee.json("POST", f"/api/tasks/{task['taskId']}/claim")
+    employee.json("GET", "/api/tasks?claimStatus=CLAIMED")
+    employee.json("GET", "/api/tasks?claimStatus=UNCLAIMED")
+    print("ok task detail assets + claim stats + filter by claim status")
 
     # employee must change password before using business APIs
     pending = Client()
